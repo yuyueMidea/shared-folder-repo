@@ -1,0 +1,308 @@
+/* ProTable 样式：全部以 dt- 为前缀，主题通过 CSS 变量覆盖 */
+.dt {
+  --dt-primary: #0f766e;
+  --dt-primary-soft: #e3f3f1;
+  --dt-bg: #ffffff;
+  --dt-stripe: #f9fafb;
+  --dt-hover: #eef6f5;
+  --dt-selected: #e3f3f1;
+  --dt-header-bg: #f3f4f6;
+  --dt-border: #e5e7eb;
+  --dt-text: #1f2937;
+  --dt-text-2: #6b7280;
+  --dt-danger: #b91c1c;
+  --dt-mask: rgba(255, 255, 255, 0.6);
+  --dt-shadow: rgba(15, 23, 42, 0.18);
+  --dt-radius: 8px;
+
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  background: var(--dt-bg);
+  color: var(--dt-text);
+  border: 1px solid var(--dt-border);
+  border-radius: var(--dt-radius);
+  font-size: 13px;
+  font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+}
+[data-theme='dark'] .dt,
+.dt.dt--dark {
+  --dt-primary: #2dd4bf;
+  --dt-primary-soft: #134e4a;
+  --dt-bg: #111827;
+  --dt-stripe: #151e2e;
+  --dt-hover: #1c2a3d;
+  --dt-selected: #123f3c;
+  --dt-header-bg: #1f2937;
+  --dt-border: #2d3748;
+  --dt-text: #e5e7eb;
+  --dt-text-2: #9ca3af;
+  --dt-danger: #f87171;
+  --dt-mask: rgba(17, 24, 39, 0.6);
+  --dt-shadow: rgba(0, 0, 0, 0.5);
+}
+.dt *, .dt *::before, .dt *::after { box-sizing: border-box; }
+
+/* ---------- 通用控件 ---------- */
+.dt-btn {
+  height: 28px; padding: 0 12px; border: 1px solid var(--dt-border); border-radius: 6px;
+  background: var(--dt-bg); color: var(--dt-text); font: inherit; cursor: pointer; white-space: nowrap;
+}
+.dt-btn:hover:not(:disabled) { border-color: var(--dt-primary); color: var(--dt-primary); }
+.dt-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.dt-btn.is-active { border-color: var(--dt-primary); color: var(--dt-primary); background: var(--dt-primary-soft); }
+.dt-btn--primary { background: var(--dt-primary); border-color: var(--dt-primary); color: #fff; }
+.dt-btn--primary:hover:not(:disabled) { color: #fff; filter: brightness(1.08); }
+.dt-btn--danger { color: var(--dt-danger); }
+.dt-btn--danger:hover:not(:disabled) { border-color: var(--dt-danger); color: var(--dt-danger); }
+.dt-btn--text { border-color: transparent; background: transparent; padding: 0 6px; }
+.dt-btn--primary-text { color: var(--dt-primary); }
+.dt-btn:focus-visible, .dt-input:focus-visible, .dt-select:focus-visible,
+.dt-hcell:focus-visible, .dt-checkbox:focus-visible, .dt-expander:focus-visible {
+  outline: 2px solid var(--dt-primary); outline-offset: 1px;
+}
+.dt-input, .dt-select {
+  height: 28px; border: 1px solid var(--dt-border); border-radius: 6px; padding: 0 8px;
+  background: var(--dt-bg); color: var(--dt-text); font: inherit; min-width: 0;
+}
+.dt-select--inline { height: 24px; margin: 0 4px; }
+.dt-checkbox { width: 15px; height: 15px; margin: 0; accent-color: var(--dt-primary); cursor: pointer; }
+.dt-spacer { flex: 1; }
+.dt-muted { color: var(--dt-text-2); font-style: normal; }
+.dt-badge {
+  display: inline-block; min-width: 16px; margin-left: 6px; padding: 0 4px; border-radius: 8px;
+  background: var(--dt-primary); color: #fff; font-size: 11px; line-height: 16px; text-align: center;
+}
+
+/* ---------- 工具栏 / 批量栏 / 页脚 ---------- */
+.dt-toolbar, .dt-batchbar, .dt-footer {
+  display: flex; align-items: center; gap: 8px; flex: none; padding: 8px 12px;
+}
+.dt-toolbar { justify-content: space-between; border-bottom: 1px solid var(--dt-border); }
+.dt-toolbar__left, .dt-toolbar__right { display: flex; align-items: center; gap: 8px; }
+.dt-batchbar { background: var(--dt-primary-soft); border-bottom: 1px solid var(--dt-border); }
+.dt-footer { justify-content: space-between; border-top: 1px solid var(--dt-border); color: var(--dt-text-2); }
+
+/* ---------- 弹层 ---------- */
+.dt-pop-wrap { position: relative; }
+.dt-pop {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; padding: 12px;
+  background: var(--dt-bg); border: 1px solid var(--dt-border); border-radius: 8px;
+  box-shadow: 0 10px 30px var(--dt-shadow);
+}
+.dt-pop--filter { width: 640px; max-width: 92vw; }
+.dt-pop--cols { width: 240px; }
+.dt-pop__head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.dt-pop__hint { margin: 0 0 6px; color: var(--dt-text-2); font-size: 12px; }
+.dt-pop__foot { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.dt-cond { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.dt-cond__value { display: flex; flex: 1; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+.dt-cond__value .dt-input { flex: 1; min-width: 90px; }
+.dt-chip { display: inline-flex; align-items: center; gap: 3px; cursor: pointer; }
+.dt-collist { margin: 0; padding: 0; list-style: none; max-height: 320px; overflow: auto; }
+.dt-collist li { display: flex; align-items: center; gap: 6px; padding: 5px 4px; border-radius: 4px; border-top: 2px solid transparent; }
+.dt-collist li.is-over { border-top-color: var(--dt-primary); }
+.dt-collist li:hover { background: var(--dt-hover); }
+.dt-collist label { display: flex; align-items: center; gap: 6px; flex: 1; cursor: pointer; }
+.dt-collist__grip { cursor: grab; color: var(--dt-text-2); }
+
+/* ---------- 滚动容器 ---------- */
+.dt-main { position: relative; flex: 1; min-height: 0; }
+.dt-scroller { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; }
+.dt-inner { position: relative; }
+.dt-body { position: relative; }
+
+/* 表头 */
+.dt-header {
+  position: sticky; top: 0; z-index: 5; display: flex;
+  background: var(--dt-header-bg); border-bottom: 1px solid var(--dt-border);
+}
+.dt-hcell {
+  position: relative; display: flex; align-items: center; gap: 4px; padding: 0 12px;
+  font-weight: 600; user-select: none; min-width: 0;
+}
+.dt-hcell.is-sortable { cursor: pointer; }
+.dt-hcell.is-sortable:hover { color: var(--dt-primary); }
+.dt-hcell__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dt-hcell__dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--dt-primary); }
+.dt-hcell.is-center, .dt-cell.is-center { justify-content: center; }
+.dt-hcell.is-right, .dt-cell.is-right { justify-content: flex-end; text-align: right; }
+
+.dt-sort { display: inline-flex; flex: none; flex-direction: column; gap: 2px; margin-left: 2px; }
+.dt-sort i { width: 0; height: 0; border: 4px solid transparent; }
+.dt-sort .up { border-bottom: 5px solid var(--dt-border); border-top-width: 0; }
+.dt-sort .down { border-top: 5px solid var(--dt-border); border-bottom-width: 0; }
+.dt-sort .up.on { border-bottom-color: var(--dt-primary); }
+.dt-sort .down.on { border-top-color: var(--dt-primary); }
+.dt-sort__idx { color: var(--dt-primary); font-size: 10px; }
+
+.dt-resizer { position: absolute; top: 0; right: 0; bottom: 0; width: 8px; cursor: col-resize; touch-action: none; }
+.dt-resizer::after {
+  content: ''; position: absolute; top: 25%; bottom: 25%; right: 3px; width: 1px; background: var(--dt-border);
+}
+.dt-resizer:hover::after { width: 2px; right: 2px; background: var(--dt-primary); }
+
+/* 行 */
+.dt-rowgroup { position: absolute; top: 0; left: 0; right: 0; }
+.dt-rowgroup.is-editing { z-index: 4; }
+.dt-row {
+  display: flex; background: var(--dt-bg); border-bottom: 1px solid var(--dt-border);
+}
+.dt--striped .dt-rowgroup.is-odd .dt-row { background: var(--dt-stripe); }
+.dt-rowgroup:hover .dt-row { background: var(--dt-hover); }
+.dt-rowgroup.is-selected .dt-row { background: var(--dt-selected); }
+
+.dt-cell { position: relative; display: flex; align-items: center; gap: 4px; padding: 0 12px; min-width: 0; overflow: hidden; }
+.dt-cell--editing { overflow: visible; z-index: 3; }
+.dt-cell--editable:not(.dt-cell--editing) { cursor: cell; }
+.dt-text { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dt-text--wrap { white-space: normal; }
+
+.dt--bordered .dt-cell, .dt--bordered .dt-hcell { border-right: 1px solid var(--dt-border); }
+
+/* 固定列：sticky + 继承父级不透明背景 */
+.dt-cell--fixed { position: sticky; z-index: 2; background: inherit; }
+.dt-hcell.dt-cell--fixed { z-index: 3; }
+.dt--sl .dt-cell--left-last { box-shadow: 6px 0 6px -4px var(--dt-shadow); }
+.dt--sr .dt-cell--right-first { box-shadow: -6px 0 6px -4px var(--dt-shadow); }
+
+/* 展开 */
+.dt-expander {
+  width: 22px; height: 22px; padding: 0; border: 0; background: transparent; color: var(--dt-text-2);
+  font-size: 18px; line-height: 1; cursor: pointer; transition: transform 0.15s;
+}
+.dt-expander.is-open { transform: rotate(90deg); color: var(--dt-primary); }
+.dt-expand {
+  position: sticky; left: 0; padding: 12px 16px; background: var(--dt-bg);
+  border-bottom: 1px solid var(--dt-border);
+}
+.dt-expand__json { margin: 0; font-size: 12px; white-space: pre-wrap; }
+
+/* 编辑器 */
+.dt-editor { position: relative; width: 100%; }
+.dt-editor .dt-input, .dt-editor .dt-select { width: 100%; height: 26px; }
+.dt-editor.has-error .dt-input, .dt-editor.has-error .dt-select { border-color: var(--dt-danger); }
+.dt-editor__err {
+  position: absolute; top: calc(100% + 2px); left: 0; z-index: 20; padding: 2px 8px; border-radius: 4px;
+  background: var(--dt-danger); color: #fff; font-size: 12px; white-space: nowrap;
+}
+
+/* 状态 */
+.dt-empty {
+  position: sticky; left: 0; display: flex; align-items: center; justify-content: center;
+  height: 160px; color: var(--dt-text-2);
+}
+.dt-loading {
+  position: absolute; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center;
+  background: var(--dt-mask);
+}
+.dt-spinner {
+  width: 26px; height: 26px; border: 3px solid var(--dt-border); border-top-color: var(--dt-primary);
+  border-radius: 50%; animation: dt-spin 0.7s linear infinite;
+}
+@keyframes dt-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .dt-spinner { animation-duration: 2s; }
+  .dt-expander { transition: none; }
+}
+
+/* 分页 */
+.dt-pager { display: flex; align-items: center; gap: 4px; }
+.dt-pager__btn {
+  min-width: 28px; height: 28px; padding: 0 6px; border: 1px solid transparent; border-radius: 6px;
+  background: transparent; color: var(--dt-text); font: inherit; cursor: pointer;
+}
+.dt-pager__btn:hover:not(:disabled) { border-color: var(--dt-border); }
+.dt-pager__btn.is-active { border-color: var(--dt-primary); color: var(--dt-primary); font-weight: 600; }
+.dt-pager__btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.dt-pager__gap { padding: 0 4px; color: var(--dt-text-2); }
+.dt-pager__jump { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; }
+.dt-pager__jump .dt-input { width: 48px; text-align: center; }
+
+/* ======================= v2：多级表头 ======================= */
+.dt-hgroup { display: flex; flex-direction: column; min-width: 0; }
+.dt-hgroup.dt-cell--fixed { z-index: 3; background: inherit; }
+.dt-hgroup__kids { display: flex; flex: 1; min-height: 0; }
+.dt-hcell--group { justify-content: center; border-bottom: 1px solid var(--dt-border); }
+.dt--bordered .dt-hgroup { border-right: 1px solid var(--dt-border); }
+.dt--bordered .dt-hgroup > .dt-hgroup__kids > .dt-hcell:last-child { border-right: 0; }
+
+/* ======================= 合计行 / 分组 / 合并 ======================= */
+.dt-summary {
+  position: sticky; bottom: 0; z-index: 5; display: flex; font-weight: 600;
+  background: var(--dt-header-bg); border-top: 1px solid var(--dt-border);
+}
+.dt-agg { font-variant-numeric: tabular-nums; }
+.dt-rowgroup--group .dt-row, .dt-rowgroup--group:hover .dt-row { background: var(--dt-header-bg); }
+.dt-cell--glabel, .dt-cell--glabel .dt-text { overflow: visible; max-width: none; }
+.dt-cell--glabel { z-index: 1; }
+.dt-rowgroup.is-merged { z-index: 1; }
+.dt-cell--merged { background: var(--dt-bg); border-bottom: 1px solid var(--dt-border); z-index: 1; }
+.dt-groupby { display: inline-flex; align-items: center; gap: 6px; color: var(--dt-text-2); }
+
+/* ======================= 树形 ======================= */
+.dt-tree { display: inline-flex; flex: none; align-items: center; }
+.dt-tree__btn, .dt-tree__spacer { flex: none; width: 20px; height: 20px; }
+.dt-tree__btn {
+  padding: 0; border: 0; background: transparent; color: var(--dt-text-2); font-size: 17px; line-height: 1;
+  cursor: pointer; transition: transform 0.15s;
+}
+.dt-tree__btn.is-open { transform: rotate(90deg); color: var(--dt-primary); }
+
+/* ======================= 行拖拽 ======================= */
+.dt-drag-handle {
+  width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: transparent;
+  color: var(--dt-text-2); font-size: 15px; cursor: grab; touch-action: none;
+}
+.dt-drag-handle:hover:not(:disabled) { background: var(--dt-hover); color: var(--dt-primary); }
+.dt-drag-handle:disabled { opacity: 0.3; cursor: not-allowed; }
+.dt--dragging, .dt--dragging * { cursor: grabbing !important; user-select: none; }
+.dt-rowgroup.is-dragsrc { opacity: 0.45; }
+.dt-drop-line {
+  position: absolute; top: -1px; left: 0; right: 0; z-index: 6; height: 2px; margin-top: -1px;
+  background: var(--dt-primary); pointer-events: none;
+}
+.dt-drop-line::before {
+  content: ''; position: absolute; left: 0; top: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--dt-primary);
+}
+
+/* ======================= 右键菜单 ======================= */
+.dt-menu {
+  position: fixed; z-index: 1000; min-width: 180px; margin: 0; padding: 4px; list-style: none;
+  background: var(--dt-bg); color: var(--dt-text); border: 1px solid var(--dt-border); border-radius: 8px;
+  box-shadow: 0 10px 30px var(--dt-shadow); font-size: 13px;
+}
+.dt-menu__item { padding: 6px 12px; border-radius: 5px; cursor: pointer; outline: none; }
+.dt-menu__item.is-active, .dt-menu__item:focus { background: var(--dt-primary-soft); color: var(--dt-primary); }
+.dt-menu__item.is-danger { color: var(--dt-danger); }
+.dt-menu__item.is-disabled { opacity: 0.4; cursor: not-allowed; }
+.dt-menu__sep { height: 1px; margin: 4px 2px; background: var(--dt-border); }
+
+/* ======================= 导出 ======================= */
+.dt-pop--export { width: 260px; }
+.dt-fs { margin: 0 0 8px; padding: 0; border: 0; }
+.dt-fs legend { padding: 0; margin-bottom: 4px; color: var(--dt-text-2); font-size: 12px; }
+.dt-fs label { display: flex; align-items: center; gap: 6px; padding: 2px 0; cursor: pointer; }
+.dt-exportbar {
+  display: flex; align-items: center; gap: 12px; flex: none; padding: 6px 12px;
+  background: var(--dt-primary-soft); border-bottom: 1px solid var(--dt-border);
+}
+.dt-exportbar__track { flex: 1; height: 6px; overflow: hidden; border-radius: 3px; background: var(--dt-border); }
+.dt-exportbar__track i { display: block; height: 100%; background: var(--dt-primary); transition: width 0.15s; }
+.dt-exportbar__track i.is-busy { width: 40% !important; animation: dt-slide 1s ease-in-out infinite alternate; }
+@keyframes dt-slide { from { margin-left: 0; } to { margin-left: 60%; } }
+
+/* ======================= 视图管理 ======================= */
+.dt-pop--views { width: 420px; max-width: 92vw; }
+.dt-viewlist { margin: 0 0 8px; padding: 0; list-style: none; max-height: 260px; overflow: auto; }
+.dt-viewlist li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px; border-radius: 6px; }
+.dt-viewlist li:hover { background: var(--dt-hover); }
+.dt-viewlist li.is-active { background: var(--dt-primary-soft); }
+.dt-viewlist__name { flex: 1; min-width: 0; padding: 4px 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.dt-viewlist__ops { display: flex; flex: none; }
+.dt-viewlist__ops .dt-btn { height: 24px; padding: 0 5px; }
+.dt-tagmini { margin-left: 6px; padding: 0 6px; border-radius: 8px; background: var(--dt-primary); color: #fff; font-size: 11px; font-style: normal; }
+.dt-dirty { margin-left: 4px; color: #d97706; }
+.dt-collist li.is-group { font-weight: 600; }
+.dt-collist__grip.is-off { visibility: hidden; }
