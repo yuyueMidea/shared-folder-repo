@@ -1,0 +1,27 @@
+{
+  "name": "survey-platform",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "问卷/表单/考试平台 —— 里程碑 3：编辑器（文档模型、撤销重做、条件构造器）",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "test": "npm run test --workspaces --if-present",
+    "test:schema": "npm test -w @survey/schema",
+    "test:engine": "npm test -w @survey/logic-engine",
+    "demo": "node scripts/demo.js",
+    "sync:edge": "node scripts/sync-edge.js",
+    "verify:edge": "node scripts/verify-edge.js",
+    "build:demo": "vite build packages/renderer/demo",
+    "dev:demo": "vite packages/renderer/demo",
+    "e2e": "node packages/renderer/test/e2e.cjs",
+    "build:editor": "vite build packages/editor/demo",
+    "dev:editor": "vite packages/editor/demo",
+    "e2e:editor": "node packages/editor/test/e2e.cjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
