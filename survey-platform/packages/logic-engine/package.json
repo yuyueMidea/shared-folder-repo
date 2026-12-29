@@ -1,0 +1,16 @@
+{
+  "name": "@survey/logic-engine",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "问卷逻辑引擎：表达式编译/求值、依赖图与环检测、静态分析、导航、提交裁决",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "dependencies": {
+    "@survey/schema": "*"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}

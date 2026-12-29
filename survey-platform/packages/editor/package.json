@@ -1,0 +1,20 @@
+{
+  "name": "@survey/editor",
+  "version": "0.3.0",
+  "type": "module",
+  "description": "编辑器界面：Vue 3 组件，状态全部来自 @survey/editor-core（组件只订阅状态、发命令）。",
+  "main": "./src/index.js",
+  "exports": { ".": "./src/index.js" },
+  "dependencies": {
+    "@survey/editor-core": "*",
+    "@survey/renderer": "*",
+    "@survey/schema": "*",
+    "@survey/logic-engine": "*"
+  },
+  "peerDependencies": { "vue": "^3.4.0" },
+  "devDependencies": { "vue": "^3.5.0", "vite": "^8.0.0", "@vitejs/plugin-vue": "^6.0.0" },
+  "scripts": {
+    "dev": "vite demo",
+    "build:demo": "vite build demo"
+  }
+}

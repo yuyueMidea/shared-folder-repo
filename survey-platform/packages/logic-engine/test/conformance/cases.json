@@ -1,0 +1,385 @@
+[
+  {
+    "name": "成年人高满意度：无追问、无回访",
+    "survey": "@satisfaction",
+    "answers": {
+      "q_age": 30,
+      "q_channel": "o_web",
+      "q_sat": 5,
+      "q_follow": "o_no"
+    },
+    "expect": {
+      "route": [
+        "p_basic",
+        "p_exp"
+      ],
+      "ended": true,
+      "visible": [
+        "q_age",
+        "q_sat",
+        "q_follow"
+      ],
+      "hidden": [
+        "q_reason",
+        "q_matrix",
+        "q_phone"
+      ],
+      "errors": {}
+    }
+  },
+  {
+    "name": "低满意度：追问出现且必填",
+    "survey": "@satisfaction",
+    "answers": {
+      "q_age": 30,
+      "q_channel": "o_web",
+      "q_sat": 1,
+      "q_follow": "o_no"
+    },
+    "expect": {
+      "route": [
+        "p_basic",
+        "p_exp"
+      ],
+      "visible": [
+        "q_reason"
+      ],
+      "required": [
+        "q_reason"
+      ],
+      "errors": {
+        "q_reason": [
+          "required"
+        ]
+      }
+    }
+  },
+  {
+    "name": "边界：满意度恰为 2 时追问出现（lte）",
+    "survey": "@satisfaction",
+    "answers": {
+      "q_age": 30,
+      "q_channel": "o_web",
+      "q_sat": 2
+    },
+    "expect": {
+      "visible": [
+        "q_reason"
+      ]
+    }
+  },
+  {
+    "name": "边界：满意度 3 时追问不出现",
+    "survey": "@satisfaction",
+    "answers": {
+      "q_age": 30,
+      "q_channel": "o_web",
+      "q_sat": 3
+    },
+    "expect": {
+      "hidden": [
+        "q_reason"
+      ]
+    }
+  },
+  {
+    "name": "边界：年龄恰为 18 不触发未成年跳转",
+    "survey": "@satisfaction",
+    "answers": {
+      "q_age": 18,
+      "q_channel": "o_web"
+    },
+    "expect": {
+      "route": [
+        "p_basic",
+        "p_exp"
+      ]
+    }
+  },
+  {
+    "name": "年龄 17 触发结束",
+    "survey": "@satisfaction",
+    "answers": {
+      "q_age": 17,
+      "q_channel": "o_web"
+    },
+    "expect": {
+      "route": [
+        "p_basic"
+      ],
+      "ended": true,
+      "hidden": [
+        "q_sat"
+      ]
+    }
+  },
+  {
+    "name": "年龄未填：比较为 false，不跳转",
+    "survey": "@satisfaction",
+    "answers": {},
+    "expect": {
+      "route": [
+        "p_basic",
+        "p_exp"
+      ],
+      "errors": {
+        "q_age": [
+          "required"
+        ],
+        "q_channel": [
+          "required"
+        ]
+      }
+    }
+  },
+  {
+    "name": "选择统计后矩阵题出现并要求每行作答",
+    "survey": "@satisfaction",
+    "answers": {
+      "q_age": 30,
+      "q_channel": "o_web",
+      "q_features": [
+        "o_stat"
+      ],
+      "q_matrix": {
+        "r_speed": "c_good"
+      }
+    },
+    "expect": {
+      "visible": [
+        "q_matrix"
+      ],
+      "errors": {
+        "q_matrix": [
+          "rows_incomplete"
+        ]
+      }
+    }
+  },
+  {
+    "name": "互斥选项冲突",
+    "survey": "@satisfaction",
+    "answers": {
+      "q_age": 30,
+      "q_channel": "o_web",
+      "q_features": [
+        "o_edit",
+        "o_none"
+      ]
+    },
+    "expect": {
+      "errors": {
+        "q_features": [
+          "exclusive_conflict"
+        ]
+      }
+    }
+  },
+  {
+    "name": "愿意回访：第三页出现，手机号格式校验",
+    "survey": "@satisfaction",
+    "answers": {
+      "q_age": 30,
+      "q_channel": "o_web",
+      "q_follow": "o_yes",
+      "q_phone": "123"
+    },
+    "expect": {
+      "route": [
+        "p_basic",
+        "p_exp",
+        "p_follow"
+      ],
+      "errors": {
+        "q_phone": [
+          "rule_violation"
+        ]
+      }
+    }
+  },
+  {
+    "name": "类型错误的答案：数字题给字符串",
+    "survey": "@satisfaction",
+    "answers": {
+      "q_age": "30",
+      "q_channel": "o_web"
+    },
+    "expect": {
+      "errors": {
+        "q_age": [
+          "invalid_answer"
+        ]
+      }
+    }
+  },
+  {
+    "name": "多选答案规范化为选项定义顺序并去重",
+    "survey": "@satisfaction",
+    "answers": {
+      "q_age": 30,
+      "q_channel": "o_web",
+      "q_features": [
+        "o_export",
+        "o_edit",
+        "o_edit"
+      ]
+    },
+    "expect": {
+      "answers": {
+        "q_age": 30,
+        "q_channel": "o_web",
+        "q_features": [
+          "o_edit",
+          "o_export"
+        ]
+      }
+    }
+  },
+  {
+    "name": "内联问卷：被隐藏的父题使依赖它的子题级联隐藏",
+    "survey": {
+      "schemaVersion": 1,
+      "meta": {
+        "type": "survey",
+        "title": "t"
+      },
+      "pages": [
+        {
+          "id": "p1",
+          "questions": [
+            {
+              "id": "a",
+              "type": "single_choice",
+              "title": "a",
+              "config": {
+                "options": [
+                  {
+                    "id": "x",
+                    "label": "X"
+                  },
+                  {
+                    "id": "y",
+                    "label": "Y"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "b",
+              "type": "single_choice",
+              "title": "b",
+              "visibleWhen": {
+                "op": "eq",
+                "args": [
+                  {
+                    "op": "answer",
+                    "q": "a"
+                  },
+                  {
+                    "op": "const",
+                    "value": "x"
+                  }
+                ]
+              },
+              "config": {
+                "options": [
+                  {
+                    "id": "m",
+                    "label": "M"
+                  },
+                  {
+                    "id": "n",
+                    "label": "N"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "c",
+              "type": "text",
+              "title": "c",
+              "visibleWhen": {
+                "op": "eq",
+                "args": [
+                  {
+                    "op": "answer",
+                    "q": "b"
+                  },
+                  {
+                    "op": "const",
+                    "value": "m"
+                  }
+                ]
+              },
+              "config": {}
+            }
+          ]
+        }
+      ]
+    },
+    "answers": {
+      "a": "y",
+      "b": "m",
+      "c": "hello"
+    },
+    "expect": {
+      "hidden": [
+        "b",
+        "c"
+      ],
+      "answers": {
+        "a": "y"
+      }
+    }
+  },
+  {
+    "name": "内联问卷：env 变量驱动显示",
+    "survey": {
+      "schemaVersion": 1,
+      "meta": {
+        "type": "survey",
+        "title": "t"
+      },
+      "pages": [
+        {
+          "id": "p1",
+          "questions": [
+            {
+              "id": "vipq",
+              "type": "text",
+              "title": "v",
+              "visibleWhen": {
+                "op": "eq",
+                "args": [
+                  {
+                    "op": "env",
+                    "key": "channel"
+                  },
+                  {
+                    "op": "const",
+                    "value": "wechat"
+                  }
+                ]
+              },
+              "config": {}
+            }
+          ]
+        }
+      ]
+    },
+    "env": {
+      "channel": "wechat"
+    },
+    "answers": {
+      "vipq": "hi"
+    },
+    "expect": {
+      "visible": [
+        "vipq"
+      ],
+      "answers": {
+        "vipq": "hi"
+      }
+    }
+  }
+]

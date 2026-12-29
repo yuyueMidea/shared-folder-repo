@@ -1,0 +1,16 @@
+{
+  "name": "@survey/stats",
+  "version": "0.2.0",
+  "type": "module",
+  "description": "基础统计：以“被展示人数”为分母，尊重答案三态与有效性标记",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "@survey/logic-engine": "*"
+  }
+}

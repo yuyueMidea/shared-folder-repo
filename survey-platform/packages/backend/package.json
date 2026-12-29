@@ -1,0 +1,10 @@
+{
+  "name": "@survey/backend",
+  "version": "0.2.0",
+  "type": "module",
+  "description": "后端业务处理器（与存储解耦：db 通过依赖注入）。Supabase Edge Function 只是它的薄封装。",
+  "main": "./src/index.js",
+  "exports": { ".": "./src/index.js" },
+  "dependencies": { "@survey/schema": "*", "@survey/logic-engine": "*" },
+  "scripts": { "test": "node --test test/*.test.js" }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "@survey/editor-core",
+  "version": "0.3.0",
+  "type": "module",
+  "description": "编辑内核（框架无关）：规范化文档模型、可逆原子操作、命令层、撤销重做、引用索引、诊断、条件构造器模型",
+  "main": "./src/index.js",
+  "exports": { ".": "./src/index.js" },
+  "dependencies": { "@survey/schema": "*", "@survey/logic-engine": "*" },
+  "scripts": { "test": "node --test test/*.test.js" }
+}

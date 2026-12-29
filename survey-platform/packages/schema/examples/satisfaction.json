@@ -1,0 +1,143 @@
+{
+  "schemaVersion": 1,
+  "meta": {
+    "type": "survey",
+    "title": "客户满意度调查",
+    "description": "用于演示：显示逻辑、条件必填、跳转、页面显示条件、题干引用前文答案、校验规则。",
+    "language": "zh-CN"
+  },
+  "settings": { "allowBack": true, "showProgress": true },
+  "theme": {},
+  "pages": [
+    {
+      "id": "p_basic",
+      "title": "基本信息",
+      "questions": [
+        {
+          "id": "q_age",
+          "code": "age",
+          "type": "number",
+          "title": "您的年龄",
+          "required": true,
+          "config": { "unit": "岁", "precision": 0 },
+          "validation": [
+            { "rule": "min", "params": { "value": 1 }, "message": "年龄需大于 0" },
+            { "rule": "max", "params": { "value": 120 }, "message": "年龄不合理" }
+          ]
+        },
+        {
+          "id": "q_channel",
+          "code": "channel",
+          "type": "single_choice",
+          "title": "您通过什么渠道了解我们？",
+          "required": true,
+          "config": {
+            "options": [
+              { "id": "o_web", "label": "官网" },
+              { "id": "o_friend", "label": "朋友推荐" },
+              { "id": "o_ad", "label": "广告" },
+              { "id": "o_other", "label": "其他", "fixed": true }
+            ],
+            "randomizeOptions": true
+          }
+        }
+      ],
+      "jumps": [
+        {
+          "id": "j_minor_end",
+          "when": { "op": "lt", "args": [{ "op": "answer", "q": "q_age" }, { "op": "const", "value": 18 }] },
+          "goto": "END"
+        }
+      ]
+    },
+    {
+      "id": "p_exp",
+      "title": "使用体验",
+      "questions": [
+        {
+          "id": "q_sat",
+          "code": "satisfaction",
+          "type": "rating",
+          "title": "整体满意度（1 最低，5 最高）",
+          "required": true,
+          "config": { "min": 1, "max": 5, "step": 1 }
+        },
+        {
+          "id": "q_reason",
+          "code": "reason",
+          "type": "text",
+          "title": "您给出了 {{ref:q_sat}} 分，请问主要原因是？",
+          "required": true,
+          "visibleWhen": { "op": "lte", "args": [{ "op": "answer", "q": "q_sat" }, { "op": "const", "value": 2 }] },
+          "config": { "multiline": true },
+          "validation": [{ "rule": "minLength", "params": { "value": 5 }, "message": "请至少写 5 个字" }]
+        },
+        {
+          "id": "q_features",
+          "code": "features",
+          "type": "multi_choice",
+          "title": "您最常使用哪些功能？（最多选 3 项）",
+          "config": {
+            "options": [
+              { "id": "o_edit", "label": "问卷编辑" },
+              { "id": "o_logic", "label": "逻辑跳转" },
+              { "id": "o_stat", "label": "统计分析" },
+              { "id": "o_export", "label": "数据导出" },
+              { "id": "o_none", "label": "以上都没有", "exclusive": true, "fixed": true }
+            ]
+          },
+          "validation": [{ "rule": "maxSelect", "params": { "value": 3 }, "message": "最多选择 3 项" }]
+        },
+        {
+          "id": "q_matrix",
+          "code": "aspects",
+          "type": "matrix_single",
+          "title": "请评价以下方面",
+          "visibleWhen": { "op": "selected", "q": "q_features", "option": "o_stat" },
+          "config": {
+            "rows": [
+              { "id": "r_speed", "label": "速度" },
+              { "id": "r_price", "label": "价格" },
+              { "id": "r_service", "label": "服务" }
+            ],
+            "columns": [
+              { "id": "c_bad", "label": "差" },
+              { "id": "c_ok", "label": "一般" },
+              { "id": "c_good", "label": "好" }
+            ],
+            "requireAllRows": true
+          }
+        },
+        {
+          "id": "q_follow",
+          "code": "follow_up",
+          "type": "single_choice",
+          "title": "是否愿意接受回访？",
+          "required": true,
+          "config": {
+            "options": [
+              { "id": "o_yes", "label": "愿意" },
+              { "id": "o_no", "label": "不愿意" }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "p_follow",
+      "title": "回访信息",
+      "visibleWhen": { "op": "eq", "args": [{ "op": "answer", "q": "q_follow" }, { "op": "const", "value": "o_yes" }] },
+      "questions": [
+        {
+          "id": "q_phone",
+          "code": "phone",
+          "type": "text",
+          "title": "请留下手机号",
+          "required": true,
+          "config": { "placeholder": "11 位手机号" },
+          "validation": [{ "rule": "pattern", "params": { "preset": "phone_cn" } }]
+        }
+      ]
+    }
+  ]
+}
