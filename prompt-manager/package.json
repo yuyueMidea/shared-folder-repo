@@ -1,0 +1,29 @@
+{
+  "name": "prompt-manager",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "node --test",
+    "start": "node serve.mjs",
+    "smoke": "node smoke.mjs"
+  },
+  "dependencies": {
+    "idb": "8.0.4",
+    "lucide-vue-next": "0.545.0",
+    "markdown-it": "14.4.1",
+    "pinia": "3.0.4",
+    "vue": "3.5.48"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.5",
+    "@vitejs/plugin-vue": "6.1.2",
+    "fake-indexeddb": "6.2.9",
+    "playwright-core": "1.66.1",
+    "prettier": "3.10.3",
+    "tailwindcss": "4.3.5",
+    "vite": "7.3.8"
+  }
+}
