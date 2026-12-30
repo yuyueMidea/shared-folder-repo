@@ -62,3 +62,13 @@ jsdom 没有布局引擎，因此无法测 FPS；FPS 请用方法 1/2 在真实�
 - 在开发模式（`npm run dev`）下测性能（Vue 会做大量校验）；
 - 浏览器开着 React/Vue Devtools 等扩展；
 - 给每个单元格绑定复杂的 `:style` / 深层 `computed`。
+
+## 七、v3 新增的测试手段
+
+- **`npm run build && npm run verify:worker`**：在真实线程（`worker_threads`）里运行**构建出的** `sort.worker`，走真实的结构化克隆与 transfer；
+  对 50 万行比较 Worker 与主线程 `sortRows` 的结果（逐行一致），并用 2ms 的事件循环探针测量主线程在两种方式下被阻塞的最长时间。
+- **“性能测试”页 → “Worker 对比”**：浏览器里对同一份数据分别用主线程 / Worker 排序，用 rAF 间隔统计页面最长卡顿与掉帧数。
+- **“超大数据”页**：百万行缩放滚动（首尾可达）、500 万行服务端无限滚动（观察请求数 / 已取消数 / 缓存块数）、300 列超宽表（渲染列数）、变高行。
+  页面顶部实时显示 `渲染行数 / 总行数 / 缩放系数 / 渲染列数 / 排序线程`（来自 `getStats()`）。
+- 自动化：`tests/sortcore.test.ts`（300 组随机用例对照朴素参考实现）、`tests/worker.test.ts`（列式 / 行式等价、协议、降级）、
+  `tests/perf.dom.test.ts`（Worker 集成、120 万行缩放、列虚拟化、变高行锚点补偿、无限滚动）、`tests/incremental.dom.test.ts`（用 spy 证明没有触发整表排序）。

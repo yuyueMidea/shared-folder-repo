@@ -282,3 +282,13 @@ export interface UrlSyncOptions {
   prefix?: string
   mode?: 'replace' | 'push'
 }
+
+/* ------------------------------ 无限滚动（服务端窗口加载） ------------------------------ */
+export interface BlockQuery {
+  offset: number
+  limit: number
+  sorts: SortState[]
+  filter: FilterState
+  groupBy: string | null
+}
+export type BlockLoader = (q: BlockQuery, signal: AbortSignal) => Promise<{ rows: any[]; total: number }>

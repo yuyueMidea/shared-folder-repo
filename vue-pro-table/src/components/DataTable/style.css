@@ -306,3 +306,25 @@
 .dt-dirty { margin-left: 4px; color: #d97706; }
 .dt-collist li.is-group { font-weight: 600; }
 .dt-collist__grip.is-off { visibility: hidden; }
+
+/* ======================= v3：性能与超大数据 ======================= */
+.dt-rows { position: absolute; top: 0; left: 0; right: 0; }
+.dt-busybar { position: absolute; top: 0; left: 0; right: 0; z-index: 9; height: 3px; overflow: hidden; pointer-events: none; }
+.dt-busybar i { display: block; width: 35%; height: 100%; background: var(--dt-primary); animation: dt-bar 1s ease-in-out infinite alternate; }
+@keyframes dt-bar { from { margin-left: 0; } to { margin-left: 65%; } }
+@media (prefers-reduced-motion: reduce) { .dt-busybar i { animation: none; width: 100%; opacity: 0.5; } }
+
+/* 骨架行 */
+.dt-skel {
+  display: block; width: 70%; height: 10px; border-radius: 5px;
+  background: linear-gradient(90deg, var(--dt-border) 25%, var(--dt-hover) 50%, var(--dt-border) 75%); background-size: 200% 100%;
+  animation: dt-shimmer 1.2s linear infinite;
+}
+@keyframes dt-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .dt-skel { animation: none; } }
+.dt-rowgroup--loading .dt-row { background: var(--dt-bg); }
+
+/* 变高行：文本换行，行高随内容 */
+.dt--autoh .dt-cell { padding-top: 8px; padding-bottom: 8px; }
+.dt--autoh .dt-text { white-space: normal; overflow: visible; overflow-wrap: anywhere; max-width: 100%; line-height: 1.5; }
+.dt--autoh .dt-cell { overflow: visible; }

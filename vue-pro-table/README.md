@@ -5,7 +5,8 @@
 ```bash
 npm install
 npm run dev        # 示例：客户端 10 万行 / 服务端分页 / 性能测试
-npm run test       # 71 个用例（含 jsdom 下 10 万行挂载 / 滚动、100 万行流式导出、版本迁移）
+npm run test       # 124 个用例（含 10 万 / 120 万行挂载与滚动、100 万行流式导出、Worker 协议、增量重排、无限滚动）
+npm run verify:worker   # 先 npm run build：在真实线程里运行构建出的 Worker，核对结果并测量主线程阻塞
 npm run export:sample   # 生成 10 万行 xlsx / csv 样例，可用 Excel / openpyxl 交叉验证
 npm run bench      # 10 万 / 50 万行 筛选与排序耗时（Node）
 npm run build && npm run preview   # 生产构建（性能测试请在此模式下进行）
@@ -13,6 +14,7 @@ npm run build && npm run preview   # 生产构建（性能测试请在此模式�
 
 目录：`src/components/DataTable/` 是组件本体（拷贝整个目录即可使用）；`src/demo/` 为示例；
 `docs/virtual-scroll.md` 讲虚拟滚动原理；`docs/performance-testing.md` 讲性能测试方法；
+`docs/performance-optimizations.md` 讲 Worker / 增量重排 / 中文排序加速 / 超大数据 / 列虚拟化 / 变高行；
 `docs/advanced-features.md` 讲多级表头 / 合计 / 树 / 分组 / 合并 / 拖拽 / 右键 / 导出；`docs/persistence.md` 讲持久化、视图、URL 同步、跨标签页与版本迁移。
 
 ## 功能清单
@@ -44,6 +46,12 @@ npm run build && npm run preview   # 生产构建（性能测试请在此模式�
 | **命名视图** | `view-store`：保存 / 应用 / 更新 / 重命名 / 删除 / 设默认；本地与 HTTP 两种实现 |
 | **URL 同步** | `url-sync`：页码、每页条数、排序、筛选、分组写入地址栏，可分享链接，支持前进 / 后退 |
 | **跨标签页同步** | `persist-sync`：BroadcastChannel，一个标签页的调整实时同步到其他标签页 |
+| **Web Worker 排序 / 筛选** | 默认 ≥ 10 万行启用（`worker-threshold`）；列式数据 + transfer；50 万行三列排序页面卡顿 171 ms → 4 ms；出错 / 不可用自动降级 |
+| **中文排序加速** | 去重排名 + 基数排序：50 万行中文排序 741 ms → 42 ms |
+| **增量重排** | 编辑排序列后就地移动该行，不整表重排（`refresh(keys, [row])`，组件内编辑自动使用） |
+| **超大数据量** | 客户端：滚动条缩放映射（超过 `max-content-height` 自动启用，百万行首尾可达）；服务端：`infinite` + `load-block` 无限滚动与 LRU 窗口缓存 |
+| **列虚拟化** | 可滚动列 ≥ 40 自动开启（`column-virtual`）；固定列不受影响 |
+| **变高行** | `auto-row-height`：ResizeObserver 实测 + Fenwick 树 + 滚动锚点补偿 |
 | **版本迁移** | `persist-version` + `persist-migrations` + `column-aliases`；列新增 / 删除 / 改名自动对齐，新增列按相对位置插入 |
 
 ## 快速上手
@@ -100,6 +108,8 @@ async function load(q: TableQuery) {            // { page, pageSize, sorts, filt
 `v-model:groupBy`。**新增事件**：`tree-expand`、`row-reorder`、`context-menu-action`、`export-done`、`export-error`、`persist-error`、`state-migrated`、`state-sync`、`view-change`。
 **新增方法**：`exportData()`、`cancelExport()`、`expandAllTree()`、`collapseAllTree()`、`setGroupBy()`、`applyView()`。
 **服务端 `TableQuery` 新增** `groupBy` 字段。
+**v3 新增 Props**：`sortWorker`、`workerThreshold`、`maxContentHeight`、`columnVirtual`、`columnOverscan`、`autoRowHeight`、`estimatedRowHeight`、`infinite`、`loadBlock`、`blockSize`、`maxBlocks`；
+**事件**：`worker-error`、`load-error`；**方法**：`refresh(changedKeys?, changedRows?)`、`retryInfinite()`；`getStats()` 增加 `scale / viaWorker / computing / cachedBlocks / renderedCols`。
 
 **Props**：`columns`、`data`、`rowKey='id'`、`height=560`、`rowHeight=40`、`headerHeight=40`、`overscan=6`、`virtual=true`、
 `mode='client'|'server'`、`loading`、`total`、`pagination=true`、`pageSizes`、`selectable`、`rowSelectable`、`batchActions`、
@@ -119,13 +129,14 @@ async function load(q: TableQuery) {            // { page, pageSize, sorts, filt
 ## 使用注意（生产环境）
 
 1. **大数据数组用 `shallowRef` / `markRaw`**。深响应式会给 10 万个对象建 Proxy，内存与初始化耗时都会翻倍。
+   原地修改行数据后请调用 `refresh(['列key'], [行对象])`，传入行对象可走增量重排，否则整表重算。
 2. **原地修改行数据后调用 `tableRef.refresh(['被改的列key'])`**（浅层引用不会自动触发）。通过组件内编辑产生的修改已自动处理。
 3. `height` 必须是确定高度（数字或 `calc()/vh`），虚拟滚动依赖容器高度。
 4. `rowKey` 必须唯一且稳定（选择、展开、编辑均依赖它）。
-5. 客户端模式适合 ≤ 50 万行；更大的数据量请使用 `mode="server"`。
-6. 浏览器对元素高度有上限（Chrome ≈ 3355 万 px，Firefox ≈ 1790 万 px）。40px 行高下约 45 万行（Firefox）~ 80 万行（Chrome）会触顶，超过请走服务端模式。
+5. 客户端模式：排序 / 筛选在 Worker 里完成，百万行量级可用（受内存限制，行对象越大越吃内存）；需要更大规模或数据本就在服务端时，使用 `mode="server"` + `infinite`。
+6. 内容高度超过 `max-content-height`（默认 1000 万 px）时自动启用滚动条缩放映射，避开浏览器元素高度上限；此时一格滚轮会跳过更多行，行拖拽禁用。
 7. 批量删除用的是 `window.confirm`；需要自定义弹窗时去掉 `confirm` 字段，在 `batch-action` 事件里自行处理。
-8. 当前仅对行做虚拟化；列数一般 < 50，不做列虚拟化。
+8. 行始终虚拟化；列在可滚动列 ≥ 40 时自动虚拟化（与 `span-method` 互斥）。
 9. 多级表头：`fixed` 只在最外层生效（子列上的会被忽略）；列设置里分组整体拖拽，组内顺序以定义为准。
 10. 分组与分页同时开启时，分组发生在“当前页”内；想看全量分组请关闭分页（虚拟滚动足够）。服务端分组需要后端按 `groupBy` 先排序。
 11. 单元格合并的 `colspan` 不要跨越固定列与普通列的边界；纵向合并请把 `max-row-span` 设为最大合并行数。

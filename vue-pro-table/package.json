@@ -11,7 +11,8 @@
     "typecheck": "vue-tsc --noEmit",
     "test": "vitest run",
     "bench": "vite-node scripts/bench-data.ts",
-    "export:sample": "vite-node scripts/export-sample.ts"
+    "export:sample": "vite-node scripts/export-sample.ts",
+    "verify:worker": "vite-node scripts/verify-worker.ts"
   },
   "dependencies": {
     "vue": "^3.5.13"

@@ -3,12 +3,13 @@ import { ref, watchEffect } from 'vue'
 import ClientDemo from './demo/ClientDemo.vue'
 import ServerDemo from './demo/ServerDemo.vue'
 import PerfDemo from './demo/PerfDemo.vue'
+import BigDataDemo from './demo/BigDataDemo.vue'
 import AdvancedDemo from './demo/AdvancedDemo.vue'
 import TreeDemo from './demo/TreeDemo.vue'
 import PersistDemo from './demo/PersistDemo.vue'
 import './demo/demo.css'
 
-const tab = ref<'client' | 'server' | 'advanced' | 'tree' | 'persist' | 'perf'>('client')
+const tab = ref<'client' | 'server' | 'advanced' | 'tree' | 'persist' | 'big' | 'perf'>('client')
 const dark = ref(false)
 watchEffect(() => {
   document.documentElement.dataset.theme = dark.value ? 'dark' : 'light'
@@ -25,6 +26,7 @@ watchEffect(() => {
         <button :class="{ on: tab === 'advanced' }" @click="tab = 'advanced'">多级表头 · 合计 · 分组 · 合并</button>
         <button :class="{ on: tab === 'tree' }" @click="tab = 'tree'">树形表格</button>
         <button :class="{ on: tab === 'persist' }" @click="tab = 'persist'">持久化 · 视图</button>
+        <button :class="{ on: tab === 'big' }" @click="tab = 'big'">超大数据</button>
         <button :class="{ on: tab === 'perf' }" @click="tab = 'perf'">性能测试</button>
       </nav>
       <span class="grow" />
@@ -36,6 +38,7 @@ watchEffect(() => {
     <AdvancedDemo v-else-if="tab === 'advanced'" />
     <TreeDemo v-else-if="tab === 'tree'" />
     <PersistDemo v-else-if="tab === 'persist'" />
+    <BigDataDemo v-else-if="tab === 'big'" />
     <PerfDemo v-else />
   </div>
 </template>

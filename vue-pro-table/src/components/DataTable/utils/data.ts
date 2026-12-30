@@ -1,3 +1,4 @@
+import { compareVals, isNullish, sortIndices, NON_ASCII, type KeySpec } from './sortCore'
 import type {
   ColumnDef, FilterCondition, FilterOperator, FilterState, FilterType, SortState,
 } from '../types'
@@ -126,14 +127,14 @@ export function activeConditions(f: FilterState): FilterCondition[] {
   return f.conditions.filter(isConditionActive)
 }
 
-function toDay(x: unknown): string {
+export function toDay(x: unknown): string {
   if (x == null || x === '') return ''
   if (typeof x === 'number') return Number.isFinite(x) ? new Date(x).toISOString().slice(0, 10) : ''
   if (x instanceof Date) return Number.isNaN(x.getTime()) ? '' : x.toISOString().slice(0, 10)
   return String(x).slice(0, 10)
 }
 
-function makeTest(type: FilterType, op: FilterOperator, value: unknown): (x: unknown) => boolean {
+export function makeTest(type: FilterType, op: FilterOperator, value: unknown): (x: unknown) => boolean {
   if (op === 'isEmpty') return (x) => isBlank(x) || (Array.isArray(x) && x.length === 0)
   if (op === 'notEmpty') return (x) => !(isBlank(x) || (Array.isArray(x) && x.length === 0))
 
@@ -244,15 +245,33 @@ export function filterRows<T>(
 }
 
 /* ------------------------------ 排序 ------------------------------ */
-const collator = new Intl.Collator('zh-Hans-CN', { numeric: true })
-// eslint-disable-next-line no-control-regex
-const NON_ASCII = /[^\x00-\x7f]/
+/** 一次全量排序留下的"排序规格"，供增量重排构造比较器 */
+export interface SortMetaInfo {
+  specs: Array<{
+    key: string
+    dir: 1 | -1
+    get: (row: any) => unknown // 已规范化的取值
+    compare: (a: unknown, b: unknown) => number
+    custom?: (a: any, b: any) => number
+    collator: boolean
+  }>
+}
+const sortMetaMap = new WeakMap<object, SortMetaInfo>()
+export const getSortMeta = (rows: object) => sortMetaMap.get(rows)
+export const setSortMeta = (rows: object, m: SortMetaInfo) => void sortMetaMap.set(rows, m)
+
+/** 把任意单元格值规范化为可排序的 number | boolean | string | null */
+export function normalizeSortValue(v: unknown): number | boolean | string | null {
+  if (v === '' || v === undefined || v === null) return null
+  if (typeof v === 'number') return v !== v ? null : v
+  if (typeof v === 'boolean') return v
+  if (v instanceof Date) return v.getTime()
+  return String(v)
+}
 
 /**
- * 稳定、多列、空值恒在最后的排序。
- * 为避免在比较器里反复取值，先把每个排序列"装饰"成一个平铺数组，
- * 然后只对下标数组排序，最后按下标重排行。
- * 纯 ASCII / 数字直接用 <，含中文时才走 Intl.Collator（约慢 5~10 倍）。
+ * 稳定、多列、空值恒在最后的排序（见 sortCore.ts 的策略说明）。
+ * 无可用排序列时返回原数组引用。
  */
 export function sortRows<T>(
   rows: readonly T[],
@@ -260,70 +279,57 @@ export function sortRows<T>(
   cols: Map<string, ColumnDef>,
 ): readonly T[] {
   const n = rows.length
-  const fns: Array<(i: number, j: number) => number> = []
+  const keys: KeySpec[] = []
+  const used: Array<{ key: string; dir: 1 | -1; def: ColumnDef; get?: (row: any) => unknown; custom?: (a: any, b: any) => number }> = []
 
   for (const s of sorts) {
     const def = cols.get(s.key)
     if (!def || !def.sortable) continue
-    const dir = s.order === 'asc' ? 1 : -1
-
+    const dir: 1 | -1 = s.order === 'asc' ? 1 : -1
     if (typeof def.sortable === 'function') {
       const cmp = def.sortable
-      fns.push((i, j) => dir * cmp(rows[i], rows[j]))
+      keys.push({ dir, cmp: (i, j) => dir * cmp(rows[i], rows[j]) })
+      used.push({ key: s.key, dir, def, custom: cmp })
       continue
     }
-
-    const get = createAccessor(def.dataIndex ?? def.key)
+    const acc = createAccessor(def.dataIndex ?? def.key)
     const vals = new Array<unknown>(n)
-    let useCollator = false
-    for (let i = 0; i < n; i++) {
-      let v = get(rows[i])
-      if (v === '' || v === undefined) v = null
-      if (v !== null && typeof v !== 'number' && typeof v !== 'boolean') {
-        v = v instanceof Date ? v.getTime() : String(v)
-        if (!useCollator && typeof v === 'string' && NON_ASCII.test(v)) useCollator = true
-      }
-      vals[i] = v
-    }
-
-    if (useCollator) {
-      fns.push((i, j) => {
-        const a = vals[i] as any
-        const b = vals[j] as any
-        if (a === b) return 0
-        if (a === null) return 1
-        if (b === null) return -1
-        if (typeof a === 'string' && typeof b === 'string') return dir * collator.compare(a, b)
-        return a < b ? -dir : dir
-      })
-    } else {
-      fns.push((i, j) => {
-        const a = vals[i] as any
-        const b = vals[j] as any
-        if (a === b) return 0
-        if (a === null) return 1
-        if (b === null) return -1
-        return a < b ? -dir : dir
-      })
-    }
+    for (let i = 0; i < n; i++) vals[i] = normalizeSortValue(acc(rows[i]))
+    keys.push({ dir, vals })
+    used.push({ key: s.key, dir, def, get: (row) => normalizeSortValue(acc(row)) })
   }
+  if (!keys.length) return rows
 
-  if (!fns.length) return rows
-
-  const idx = new Array<number>(n)
-  for (let i = 0; i < n; i++) idx[i] = i
-  if (fns.length === 1) {
-    idx.sort(fns[0])
-  } else {
-    idx.sort((i, j) => {
-      for (let k = 0; k < fns.length; k++) {
-        const r = fns[k](i, j)
-        if (r !== 0) return r
-      }
-      return 0
-    })
-  }
+  const { idx, meta } = sortIndices(n, keys)
   const out = new Array<T>(n)
   for (let i = 0; i < n; i++) out[i] = rows[idx[i]]
+  setSortMeta(out, buildSortMeta(used, meta.collator))
   return out
 }
+
+/** 由"实际参与排序的列"与各列是否使用 Collator 的标记，构造增量重排所需的规格 */
+export function buildSortMeta(
+  used: Array<{ key: string; dir: 1 | -1; get?: (row: any) => unknown; custom?: (a: any, b: any) => number }>,
+  collators: boolean[],
+): SortMetaInfo {
+  return {
+    specs: used.map((u, i) => {
+      const uc = collators[i] ?? false
+      return {
+        key: u.key, dir: u.dir, get: u.get ?? (() => null), custom: u.custom, collator: uc,
+        compare: (a: unknown, b: unknown) => compareVals(a, b, uc),
+      }
+    }),
+  }
+}
+
+/** 新值是否会让"原先判定为纯 ASCII 的列"需要改用 Collator（此时增量重排不再可靠，需全量重排） */
+export function needsFullResort(meta: SortMetaInfo, row: any): boolean {
+  for (const s of meta.specs) {
+    if (s.custom || s.collator) continue
+    const v = s.get(row)
+    if (typeof v === 'string' && NON_ASCII.test(v)) return true
+  }
+  return false
+}
+export { isNullish }

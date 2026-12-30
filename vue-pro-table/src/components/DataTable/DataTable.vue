@@ -3,13 +3,23 @@ import {
   computed, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, shallowRef, toRaw, triggerRef, useSlots, watch,
 } from 'vue'
 import type {
-  BatchAction, BatchPayload, CellContext, ColumnDef, ContextMenuContext, ContextMenuItem, ContextMenuSpec, EditPayload,
+  BatchAction, BatchPayload, BlockLoader, CellContext, ColumnDef, ContextMenuContext, ContextMenuItem, ContextMenuSpec, EditPayload,
   EditorConfig, ExportRequest, FilterField, FilterState, GroupRow, HNode, LayoutColumn, MigrationReport, PersistAdapter,
   PersistField, RowKey, RowReorderPayload, SavedView, SelectionPayload, SortOrder, SortState, SpanMethod, StateMigration,
   StorageLike, TableQuery, TableState, UrlSyncOptions, ViewStore,
 } from './types'
-import { activeConditions, buildPredicate, createAccessor, filterRows, inferFilterType, setByPath, sortRows } from './utils/data'
-import { HeightModel, buildOffsets } from './utils/virtual'
+import {
+  activeConditions, buildPredicate, buildSortMeta, createAccessor, filterRows, getSortMeta, inferFilterType, needsFullResort,
+  normalizeSortValue, setByPath, setSortMeta, sortRows,
+} from './utils/data'
+import { HeightModel, buildOffsets, type HeightLike } from './utils/virtual'
+import { makeRowComparator, repositionRow } from './utils/incremental'
+import { SortWorkerClient, colKey, defaultWorkerFactory, extractColumn, extractForSort, type WorkerFactory } from './utils/workerClient'
+import { reprForFilter, type ColumnarSpec } from './utils/columnar'
+import { VarHeights } from './utils/varHeight'
+import { BlockCache, createWindowRows } from './utils/blockCache'
+import { computeScale, shiftFor, toBodyScroll, toScrollTop } from './utils/scale'
+import { computeColumnWindow } from './utils/columnWindow'
 import { flattenLeaves, isGroupDef, leavesOf, normalizeColumns, pruneTree, treeDepth } from './utils/columns'
 import { aggregate, formatAggregate } from './utils/aggregate'
 import { buildTreeView, flattenTree, walkTree } from './utils/tree'
@@ -36,7 +46,7 @@ defineOptions({ name: 'DataTable' })
 const props = withDefaults(
   defineProps<{
     columns: ColumnDef[]
-    data: any[]
+    data?: any[]
     rowKey?: string | ((row: any) => RowKey)
     /** 组件总高度（虚拟滚动必须有确定高度） */
     height?: number | string
@@ -120,8 +130,28 @@ const props = withDefaults(
     /** 把 页码 / 每页条数 / 排序 / 筛选 / 分组 同步到 URL */
     urlSync?: boolean | UrlSyncOptions
     viewStore?: ViewStore
+
+    /* ---- 性能 / 超大数据 ---- */
+    /** 排序 / 筛选放进 Web Worker：false 关闭；传函数可自定义 Worker 工厂 */
+    sortWorker?: boolean | WorkerFactory
+    /** 行数达到该值才使用 Worker（小数据量主线程更快） */
+    workerThreshold?: number
+    /** 内容总高度超过该值时启用滚动条缩放映射（避开浏览器元素高度上限） */
+    maxContentHeight?: number
+    /** 列虚拟化：undefined 为自动（可滚动列 ≥ 40 时开启） */
+    columnVirtual?: boolean
+    columnOverscan?: number
+    /** 变高行：单元格文本换行，行高由 ResizeObserver 实测 */
+    autoRowHeight?: boolean
+    estimatedRowHeight?: number
+    /** 服务端无限滚动：按块加载并缓存（需 mode="server" 与 loadBlock） */
+    infinite?: boolean
+    loadBlock?: BlockLoader
+    blockSize?: number
+    maxBlocks?: number
   }>(),
   {
+    data: () => [],
     rowKey: 'id',
     height: 560,
     rowHeight: 40,
@@ -149,6 +179,12 @@ const props = withDefaults(
     exportFilename: 'export',
     exportPageSize: 2000,
     persistVersion: 1,
+    columnVirtual: undefined,
+    workerThreshold: 100000,
+    maxContentHeight: 10_000_000,
+    columnOverscan: 240,
+    blockSize: 200,
+    maxBlocks: 24,
   },
 )
 
@@ -172,6 +208,8 @@ const emit = defineEmits<{
   (e: 'state-migrated', report: MigrationReport): void
   (e: 'state-sync'): void
   (e: 'view-change', v: SavedView | null): void
+  (e: 'worker-error', err: unknown): void
+  (e: 'load-error', err: unknown): void
 }>()
 
 const page = defineModel<number>('page', { default: 1 })
@@ -184,7 +222,7 @@ const slots = useSlots()
  * 基础状态
  * ========================================================================= */
 const keyOf = (row: any): RowKey =>
-  row.__group === true ? row.key : typeof props.rowKey === 'function' ? props.rowKey(row) : row[props.rowKey]
+  row.__group === true || row.__loading === true ? row.key : typeof props.rowKey === 'function' ? props.rowKey(row) : row[props.rowKey]
 
 const scrollerRef = ref<HTMLElement | null>(null)
 const scrollTop = ref(0)
@@ -245,6 +283,7 @@ const filterFields = computed<FilterField[]>(() =>
 const groupableDefs = computed(() => leafDefs.value.filter((c) => c.groupable))
 const groupDef = computed(() => (!props.tree && groupBy.value ? colMap.value.get(groupBy.value) : undefined))
 const isServer = computed(() => props.mode === 'server')
+const pageOn = computed(() => props.pagination && !props.infinite)
 
 /* =========================================================================
  * 数据管线：filter → sort → paginate → (tree 展开 | 分组)
@@ -278,6 +317,7 @@ const treeView = computed(() => {
 })
 
 const filtered = computed<readonly any[]>(() => {
+  processVersion.value // 无筛选时返回的是同一个数组引用；必须显式依赖版本号，原地编辑后才会失效重算
   if (props.tree) return treeView.value!.roots
   if (isServer.value) return rawData.value
   const t = performance.now()
@@ -299,19 +339,133 @@ const sortCols = computed(() => {
   return m
 })
 
+/* ---- Web Worker：排序 / 筛选 ---- */
+const needsWork = computed(() => filterActive.value || sortSpec.value.some((x) => !!sortCols.value.get(x.key)?.sortable))
+const workerBroken = ref(false)
+const workerRows = shallowRef<readonly any[] | null>(null)
+const computing = ref(false)
+const patchVersion = ref(0)
+let workerClient: SortWorkerClient | null = null
+const getClient = () =>
+  (workerClient ??= new SortWorkerClient(typeof props.sortWorker === 'function' ? props.sortWorker : defaultWorkerFactory))
+
+const viaWorker = computed(() => {
+  if (!needsWork.value || props.sortWorker === false || workerBroken.value) return false
+  if (props.mode !== 'client' || props.tree || props.infinite) return false
+  if (rawData.value.length < props.workerThreshold) return false
+  if (sortSpec.value.some((x) => typeof sortCols.value.get(x.key)?.sortable === 'function')) return false // 自定义比较器无法跨线程
+  return getClient().available
+})
+
+const dataIds = new WeakMap<object, number>()
+let dataIdSeq = 0
+const dataIdOf = (a: object) => dataIds.get(a) ?? (dataIds.set(a, ++dataIdSeq), dataIdSeq)
+let lastRows: readonly any[] | null = null
+let lastLen = -1
+let stampSeq = 0
+const stampFor = (rows: readonly any[]) => {
+  if (rows !== lastRows || rows.length !== lastLen) {
+    lastRows = rows
+    lastLen = rows.length
+    stampSeq++
+  }
+  return stampSeq
+}
+
+const workerKey = computed<string | null>(() =>
+  viaWorker.value
+    ? `${dataIdOf(rawData.value)}|${rawData.value.length}|${processVersion.value}|${stableStringify([sortSpec.value, activeConditions(filterApplied.value), filterApplied.value.logic])}`
+    : null,
+)
+let reqSeq = 0
+async function runWorker() {
+  const seq = ++reqSeq
+  computing.value = true
+  const rows = rawData.value
+  try {
+    const needs = new Map<string, () => ReturnType<typeof extractColumn>>()
+    const spec: ColumnarSpec = { filter: null, sorts: [] }
+    const conds: NonNullable<ColumnarSpec['filter']>['conds'] = []
+    for (const c of activeConditions(filterApplied.value)) {
+      const def = colMap.value.get(c.field)
+      if (!def) continue
+      const ftype = inferFilterType(def)
+      const repr = reprForFilter(ftype)
+      const ck = colKey(def.key, repr)
+      const get = createAccessor(def.dataIndex ?? def.key)
+      needs.set(ck, () => extractColumn(rows, get, repr))
+      conds.push({ ck, ftype, op: c.operator, value: c.value })
+    }
+    if (conds.length) spec.filter = { logic: filterApplied.value.logic, conds }
+    const used: Array<{ key: string; dir: 1 | -1; get: (row: any) => unknown }> = []
+    for (const x of sortSpec.value) {
+      const def = sortCols.value.get(x.key)
+      if (!def?.sortable) continue
+      const ck = colKey(def.key, 'sort')
+      const acc = createAccessor(def.dataIndex ?? def.key)
+      needs.set(ck, () => extractForSort(rows, acc))
+      const dir: 1 | -1 = x.order === 'asc' ? 1 : -1
+      spec.sorts.push({ ck, dir })
+      used.push({ key: def.key, dir, get: (row) => normalizeSortValue(acc(row)) })
+    }
+    const res = await getClient().run({
+      stamp: stampFor(rows), n: rows.length,
+      needs: [...needs].map(([ck, extract]) => ({ ck, extract })), spec,
+    })
+    if (seq !== reqSeq) return
+    const idx = res.idx
+    const out = new Array<any>(idx.length)
+    for (let i = 0; i < idx.length; i++) out[i] = rows[idx[i]]
+    setSortMeta(out, buildSortMeta(used, res.meta.collator))
+    perf.sortMs = res.ms
+    workerRows.value = out
+  } catch (e) {
+    if (seq !== reqSeq) return
+    if (e instanceof Error && (e.message === 'skipped' || e.message === 'stale dataset')) return // 被更新的请求取代
+    workerBroken.value = true // 退回主线程路径
+    emit('worker-error', e)
+  } finally {
+    if (seq === reqSeq) computing.value = false
+  }
+}
+watch(
+  workerKey,
+  (k) => {
+    if (k === null) {
+      reqSeq++
+      workerRows.value = null
+      computing.value = false
+    } else void runWorker()
+  },
+  { immediate: true },
+)
+
 const processed = computed<readonly any[]>(() => {
+  processVersion.value
   if (props.tree || isServer.value) return filtered.value
+  if (!needsWork.value) return rawData.value
+  if (viaWorker.value) return workerRows.value ?? rawData.value // 计算期间保留上一次结果（stale-while-revalidate）
   const t = performance.now()
   const out = sortRows(filtered.value, sortSpec.value, sortCols.value)
   perf.sortMs = performance.now() - t
   return out
 })
 
-const totalCount = computed(() => (isServer.value ? (props.total ?? props.data.length) : processed.value.length))
+/* ---- 服务端无限滚动：块缓存 ---- */
+const infCache = new BlockCache<any>(props.blockSize, props.maxBlocks)
+const infTotal = ref(0)
+const infVersion = ref(0)
+const infPending = ref(0)
+const infRows = createWindowRows(infCache, () => infTotal.value)
+
+const totalCount = computed(() =>
+  props.infinite ? infTotal.value : isServer.value ? (props.total ?? props.data.length) : processed.value.length,
+)
 
 const pagedRows = computed<readonly any[]>(() => {
+  patchVersion.value
   const rows = processed.value
-  if (isServer.value || !props.pagination) return rows
+  if (isServer.value || !pageOn.value) return rows
   const start = (page.value - 1) * pageSize.value
   return rows.slice(start, start + pageSize.value)
 })
@@ -329,6 +483,12 @@ interface DisplayModel {
   hasKids: boolean[] | null
 }
 const display = computed<DisplayModel>(() => {
+  renderVersion.value // 原地编辑后需要重建分组 / 树的聚合与展开结果
+  patchVersion.value
+  if (props.infinite) {
+    infVersion.value
+    return { rows: infRows, depths: null, hasKids: null }
+  }
   const rows = pagedRows.value
   if (props.tree) {
     const v = treeView.value!
@@ -352,7 +512,7 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 const widthOf = (d: ColumnDef) => clamp(widths[d.key] ?? d.width ?? 120, d.minWidth ?? 60, d.maxWidth ?? 800)
 const hasEditable = computed(() => leafDefs.value.some((c) => !!c.editable))
 const dragEnabled = computed(
-  () => !!props.rowDraggable && !props.tree && !groupDef.value && !sorts.value.length && !filterActive.value,
+  () => !!props.rowDraggable && !props.tree && !props.infinite && !groupDef.value && !sorts.value.length && !filterActive.value && scale.value.k === 1,
 )
 
 const layoutCols = computed<LayoutColumn[]>(() => {
@@ -458,11 +618,30 @@ const expandedKeys = shallowRef<Set<RowKey>>(new Set())
 const heightCache = new Map<RowKey, number>()
 const heightVersion = ref(0)
 
-const model = computed<HeightModel>(() => {
+const autoOn = computed(() => !!props.autoRowHeight && !props.infinite)
+const keyHeights = new Map<RowKey, number>() // 变高行：已实测的"主行"高度（按 rowKey 记忆，排序后依然有效）
+let varStore: VarHeights | null = null
+let varRows: readonly any[] | null = null
+let varEx: Set<RowKey> | null = null
+
+const model = computed<HeightLike>(() => {
   const rows = displayRows.value
   heightVersion.value
   const n = rows.length
   const ex = expandedKeys.value
+  if (autoOn.value) {
+    // 行集合 / 展开集合变化时重建一次（O(n)）；之后每次实测修正只做 O(log n) 的 Fenwick 更新
+    if (!varStore || varRows !== rows || varStore.n !== n || varEx !== ex) {
+      const est = props.estimatedRowHeight ?? props.rowHeight
+      varStore = new VarHeights(n, (i) => {
+        const k = keyOf(rows[i])
+        return (keyHeights.get(k) ?? est) + (props.expandable && ex.has(k) ? (heightCache.get(k) ?? props.expandedRowHeight) : 0)
+      })
+      varRows = rows
+      varEx = ex
+    }
+    return varStore.view()
+  }
   if (!props.expandable || ex.size === 0) return new HeightModel(n, props.rowHeight)
   const base = props.rowHeight
   const offsets = buildOffsets(n, (i) => {
@@ -475,15 +654,50 @@ const model = computed<HeightModel>(() => {
 const summaryHeight = computed(() => (props.summary ? props.rowHeight : 0))
 const bodyViewport = computed(() => Math.max(0, viewportH.value - headerTotalHeight.value - summaryHeight.value))
 
+// 滚动条缩放映射：内容超过 maxContentHeight 时，scrollTop 按系数 k 映射成"真实"滚动位置
+const scale = computed(() => computeScale(model.value.total, props.maxContentHeight, bodyViewport.value))
+const bodyScroll = computed(() => toBodyScroll(scrollTop.value, scale.value.k))
+const rowsStyle = computed(() => (scale.value.k === 1 ? undefined : { transform: `translateY(${shiftFor(scrollTop.value, scale.value.k)}px)` }))
+
 const startIdx = computed(() => {
   if (!props.virtual) return 0
-  return Math.max(0, model.value.indexAt(scrollTop.value) - props.overscan)
+  return Math.max(0, model.value.indexAt(bodyScroll.value) - props.overscan)
 })
 const endIdx = computed(() => {
   const m = model.value
   if (!props.virtual) return m.count
   if (m.count === 0) return 0
-  return Math.min(m.count, m.indexAt(scrollTop.value + bodyViewport.value) + 1 + props.overscan)
+  return Math.min(m.count, m.indexAt(bodyScroll.value + bodyViewport.value) + 1 + props.overscan)
+})
+
+/* ---- 列虚拟化：只渲染视口附近的"可滚动列"，固定列始终渲染 ---- */
+const midCols = computed(() => layoutCols.value.filter((c) => !c.fixed && c.kind === 'data'))
+const colVirtualOn = computed(() => !props.spanMethod && (props.columnVirtual ?? midCols.value.length >= 40))
+const leftFixedW = computed(() => layoutCols.value.reduce((s, c) => (c.fixed === 'left' ? s + c.width : s), 0))
+const colWin = computed(() =>
+  colVirtualOn.value
+    ? computeColumnWindow(midCols.value.map((c) => c.width), leftFixedW.value, scrollLeft.value, viewportW.value, props.columnOverscan)
+    : null,
+)
+// 拆成原始值 computed：只有跨越列边界才会触发行重渲染
+const colFirst = computed(() => colWin.value?.first ?? -1)
+const colLast = computed(() => colWin.value?.last ?? -1)
+const colSkipL = computed(() => colWin.value?.skipL ?? 0)
+const colSkipR = computed(() => colWin.value?.skipR ?? 0)
+const midIndex = computed(() => new Map(midCols.value.map((c, i) => [c.key, i])))
+const renderCols = computed(() => {
+  const cols = layoutCols.value
+  if (!colVirtualOn.value) return cols.map((col, ci) => ({ col, ci }))
+  const out: Array<{ col: LayoutColumn; ci: number }> = []
+  let mi = -1
+  cols.forEach((col, ci) => {
+    if (!col.fixed && col.kind === 'data') {
+      mi++
+      if (mi < colFirst.value || mi > colLast.value) return
+    }
+    out.push({ col, ci })
+  })
+  return out
 })
 
 /* ---- 单元格合并 ---- */
@@ -520,6 +734,7 @@ interface VisibleRow {
   top: number
   height: number
   group: GroupRow | null
+  loading: boolean
   depth: number
   hasKids: boolean
   spans: Array<Span | null> | null
@@ -535,10 +750,13 @@ const visibleRows = computed<VisibleRow[]>(() => {
   const s = extendStart(rows, startIdx.value)
   const out: VisibleRow[] = []
   for (let i = s; i < e; i++) {
-    const row = rows[i]
-    const spans = props.spanMethod && !isGroupRow(row) ? cols.map((c) => callSpan(row, i, c)) : null
+    let row = rows[i]
+    const loading = row === undefined // 无限滚动：该块尚未加载，渲染骨架占位
+    if (loading) row = { __loading: true, key: `__ld:${i}` }
+    const spans = props.spanMethod && !loading && !isGroupRow(row) ? cols.map((c) => callSpan(row, i, c)) : null
     out.push({
       row, key: keyOf(row), index: i, top: m.offsetOf(i), height: m.heightOf(i),
+      loading,
       group: isGroupRow(row) ? row : null,
       depth: d.depths?.[i] ?? 0,
       hasKids: d.hasKids?.[i] ?? false,
@@ -550,9 +768,16 @@ const visibleRows = computed<VisibleRow[]>(() => {
 })
 
 function cellStyle(r: VisibleRow, col: LayoutColumn, ci: number): Record<string, string> {
+  let base = col.style
+  if (colVirtualOn.value && !col.fixed && col.kind === 'data') {
+    // 被跳过的列用首 / 尾可见列的 margin 补齐宽度，保证每个单元格的真实位置不变
+    const mi = midIndex.value.get(col.key)
+    if (mi === colFirst.value && colSkipL.value) base = { ...base, marginLeft: `${colSkipL.value}px` }
+    if (mi === colLast.value && colSkipR.value) base = { ...base, marginRight: `${colSkipR.value}px` }
+  }
   const sp = r.spans?.[ci]
-  if (!sp) return col.style
-  const st = { ...col.style }
+  if (!sp) return base
+  const st = { ...base }
   const cols = layoutCols.value
   if (sp.colspan > 1) {
     let w = 0
@@ -587,30 +812,75 @@ function scrollToTop() {
 }
 function scrollToIndex(i: number) {
   const el = scrollerRef.value
-  if (el) el.scrollTop = model.value.offsetOf(clamp(i, 0, Math.max(0, model.value.count - 1)))
+  if (el) el.scrollTop = toScrollTop(model.value.offsetOf(clamp(i, 0, Math.max(0, model.value.count - 1))), scale.value.k)
 }
 
 /* ---- 展开行 ---- */
 let expandObserver: ResizeObserver | null = null
-function setExpandRef(el: unknown, key: RowKey) {
+function setExpandRef(el: unknown, key: RowKey, index: number) {
   if (!el || typeof ResizeObserver === 'undefined') return
-  const node = el as HTMLElement & { __dtKey?: RowKey }
+  const node = el as HTMLElement & { __dtKey?: RowKey; __dtIdx?: number }
   node.__dtKey = key
+  node.__dtIdx = index
   if (!expandObserver) {
     expandObserver = new ResizeObserver((entries) => {
       let dirty = false
       for (const entry of entries) {
-        const k = (entry.target as any).__dtKey as RowKey
+        const t = entry.target as any
+        const k = t.__dtKey as RowKey
         const h = Math.ceil(entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height)
         if (h > 0 && heightCache.get(k) !== h) {
           heightCache.set(k, h)
           dirty = true
+          // 变高行模式：同步修正 Fenwick 里这一行的总高度
+          const idx = t.__dtIdx as number
+          if (autoOn.value && varStore && varRows && idx < varStore.n && keyOf(varRows[idx]) === k) {
+            varStore.set(idx, (keyHeights.get(k) ?? props.estimatedRowHeight ?? props.rowHeight) + h)
+          }
         }
       }
       if (dirty) heightVersion.value++
     })
   }
   expandObserver.observe(node) // 重复 observe 同一节点是无操作
+}
+
+/** 变高行：观察每个渲染中的主行，实测高度写入 Fenwick，并做滚动锚点补偿 */
+let rowObserver: ResizeObserver | null = null
+function setRowRef(el: unknown, r: { key: RowKey; index: number }) {
+  if (!el || !autoOn.value || typeof ResizeObserver === 'undefined') return
+  const node = el as HTMLElement & { __dtKey?: RowKey; __dtIdx?: number }
+  node.__dtKey = r.key
+  node.__dtIdx = r.index
+  rowObserver ??= new ResizeObserver(onRowResize)
+  rowObserver.observe(node)
+}
+function onRowResize(entries: ResizeObserverEntry[]) {
+  const store = varStore
+  if (!store || !varRows) return
+  const anchor = model.value.indexAt(bodyScroll.value) // 视口首行：它之上的行高度变化会造成内容跳动
+  let dirty = false
+  let delta = 0
+  for (const e of entries) {
+    const node = e.target as any
+    const key = node.__dtKey as RowKey
+    const idx = node.__dtIdx as number
+    const h = Math.ceil(e.borderBoxSize?.[0]?.blockSize ?? e.contentRect.height)
+    if (!(h > 0) || keyHeights.get(key) === h) continue
+    keyHeights.set(key, h)
+    if (idx < store.n && keyOf(varRows[idx]) === key) {
+      const extra = props.expandable && expandedKeys.value.has(key) ? (heightCache.get(key) ?? props.expandedRowHeight) : 0
+      const d = store.set(idx, h + extra)
+      if (d) {
+        dirty = true
+        if (idx < anchor) delta += d
+      }
+    }
+  }
+  if (!dirty) return
+  heightVersion.value++
+  const el = scrollerRef.value
+  if (delta && el) nextTick(() => (el.scrollTop += delta / scale.value.k)) // 滚动锚点补偿：上方行变高 / 变矮后，保持当前内容不动
 }
 const isExpanded = (key: RowKey) => expandedKeys.value.has(key)
 const canExpand = (row: any) => (props.rowExpandable ? props.rowExpandable(row) : true)
@@ -688,6 +958,8 @@ function setGroupBy(key: string | null) {
 const summaryLabelKey = computed(() => dataDefs.value.find((d) => !d.summary)?.key)
 const summaryCells = computed<Record<string, string>>(() => {
   if (!props.summary) return {}
+  renderVersion.value
+  patchVersion.value
   const rows = props.summaryScope === 'page' || isServer.value ? (pagedRows.value as readonly any[]) : processed.value
   const out: Record<string, string> = {}
   for (const d of dataDefs.value) {
@@ -719,8 +991,9 @@ function toggleRow(row: any, key: RowKey, checked: boolean) {
   triggerRef(selection)
   emitSelection()
 }
+const scopeRows = (): readonly any[] => (props.infinite ? infCache.loaded() : displayRows.value)
 function toggleAll(checked: boolean) {
-  const rows = displayRows.value
+  const rows = scopeRows()
   const m = selection.value
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]
@@ -734,7 +1007,8 @@ function toggleAll(checked: boolean) {
 const headerState = computed(() => {
   const m = selection.value
   if (m.size === 0) return { all: false, some: false }
-  const rows = displayRows.value
+  infVersion.value
+  const rows = scopeRows()
   let all = true
   let some = false
   let selectable = 0
@@ -749,7 +1023,7 @@ const headerState = computed(() => {
   return { all: selectable > 0 && all, some }
 })
 const canSelectAllData = computed(
-  () => props.mode === 'client' && !props.tree && props.pagination && processed.value.length > pagedRows.value.length && headerState.value.all,
+  () => props.mode === 'client' && !props.tree && pageOn.value && processed.value.length > pagedRows.value.length && headerState.value.all,
 )
 function selectAllData() {
   const rows = processed.value
@@ -782,9 +1056,63 @@ function currentQuery(): TableQuery {
     groupBy: groupBy.value,
   }
 }
-function triggerRequest() {
-  if (isServer.value) emit('request', currentQuery())
+let infGen = 0
+let infTimer = 0
+function resetInfinite() {
+  infGen++
+  infCache.clear()
+  infPending.value = 0
+  infVersion.value++
+  scheduleInf(0)
 }
+function scheduleInf(delay = 60) {
+  clearTimeout(infTimer)
+  infTimer = window.setTimeout(loadVisibleBlocks, delay) // 快速滚动时合并，只请求停下来的位置
+}
+function loadVisibleBlocks() {
+  if (!props.infinite || !props.loadBlock) return
+  const need = infCache.needed(startIdx.value, endIdx.value, infTotal.value, 1)
+  const keep = new Set(need)
+  infCache.abortOutside(keep) // 取消已经滚过去的在途请求
+  for (const b of need) {
+    infCache.touch(b)
+    if (!infCache.has(b) && !infCache.pending.has(b)) void fetchBlock(b)
+  }
+  infPending.value = infCache.pending.size
+  if (infCache.evict(keep).length) infVersion.value++ // LRU 淘汰，内存有上限
+}
+async function fetchBlock(b: number) {
+  const gen = infGen
+  const ctrl = new AbortController()
+  infCache.pending.set(b, ctrl)
+  infPending.value = infCache.pending.size
+  try {
+    const q = { offset: b * infCache.blockSize, limit: infCache.blockSize, sorts: sorts.value.map((x) => ({ ...x })), filter: currentQuery().filter, groupBy: groupBy.value }
+    const res = await props.loadBlock!(q, ctrl.signal)
+    if (gen !== infGen || ctrl.signal.aborted) return
+    infCache.set(b, res.rows)
+    infCache.evict(new Set(infCache.needed(startIdx.value, endIdx.value, res.total, 1))) // 新块到达后立即按 LRU 淘汰
+    const first = infTotal.value === 0
+    if (res.total !== infTotal.value) infTotal.value = res.total
+    infVersion.value++
+    if (first) scheduleInf(0) // 总数刚知道：补载视口内其余的块
+  } catch (e) {
+    if (gen === infGen && !ctrl.signal.aborted) emit('load-error', e)
+  } finally {
+    if (gen === infGen) {
+      infCache.pending.delete(b)
+      infPending.value = infCache.pending.size
+    }
+  }
+}
+watch([startIdx, endIdx], () => {
+  if (props.infinite) scheduleInf()
+})
+function triggerRequest() {
+  if (props.infinite) resetInfinite()
+  else if (isServer.value) emit('request', currentQuery())
+}
+const busyInitial = computed(() => props.loading || (!!props.infinite && infTotal.value === 0 && infPending.value > 0))
 function resetViewport() {
   cancelEdit()
   scrollToTop()
@@ -844,7 +1172,7 @@ function onPageSizeChange(s: number) {
   triggerRequest()
 }
 watch([totalCount, pageSize], () => {
-  if (props.mode !== 'client' || !props.pagination) return
+  if (props.mode !== 'client' || !pageOn.value) return
   const max = Math.max(1, Math.ceil(totalCount.value / pageSize.value))
   if (page.value > max) page.value = max
 })
@@ -1008,7 +1336,7 @@ async function saveEdit() {
       const d = colMap.value.get(k)!
       setByPath(row, d.dataIndex ?? d.key, changes[k].newValue)
     }
-    refresh(Object.keys(changes))
+    refresh(Object.keys(changes), [row])
     resetEdit()
     emit('edit-saved', payload)
   } catch (err) {
@@ -1021,11 +1349,34 @@ function onEditorBlur() {
   if (edit.mode === 'cell' && !edit.saving) saveEdit()
 }
 /** 数据被原地修改后调用；传入变动的列 key 可避免不必要的重新排序 */
-function refresh(changedKeys?: string[]) {
+function refresh(changedKeys?: string[], changedRows?: any[]) {
   renderVersion.value++
+  workerClient?.invalidate(changedKeys) // Worker 里缓存的这些列已过期，下次运行时重新发送
   const affects =
     !changedKeys || changedKeys.some((k) => sorts.value.some((s) => s.key === k) || filteredKeys.value.has(k) || k === groupBy.value)
-  if (affects && props.mode === 'client') processVersion.value++
+  if (!(affects && props.mode === 'client')) return
+  if (changedKeys && changedRows && tryPatch(changedKeys, changedRows)) return
+  processVersion.value++
+}
+
+/**
+ * 增量更新：编辑的是排序列、且没有改变筛选结果时，不整表重排，
+ * 而是在已排序数组里把这几行就地移动到新位置（邻居仍有序则零移动，否则 O(n) 定位 + 二分 + splice）。
+ * 返回 false 表示条件不满足，调用方会退回全量重算。
+ */
+function tryPatch(changedKeys: string[], rows: any[]): boolean {
+  if (props.tree || props.infinite || !sortSpec.value.length) return false
+  if (!rows.length || rows.length > 16 || computing.value) return false
+  if (changedKeys.some((k) => filteredKeys.value.has(k))) return false // 可能改变筛选命中状态
+  const arr = processed.value as any[]
+  if (arr === rawData.value || !Array.isArray(arr)) return false // 不是排序产生的独立数组
+  const meta = getSortMeta(arr)
+  if (!meta || !changedKeys.some((k) => meta.specs.some((x) => x.key === k))) return false
+  if (rows.some((r) => needsFullResort(meta, r))) return false // 新值需要 Collator，交给全量重排
+  const cmp = makeRowComparator(meta)
+  for (const r of rows) if (!repositionRow(arr, r, cmp).found) return false
+  patchVersion.value++
+  return true
 }
 
 /* =========================================================================
@@ -1035,7 +1386,7 @@ const drag = reactive({ active: false, fromIndex: -1, overIndex: -1, position: '
 let dragCleanup: (() => void) | null = null
 
 function startRowDrag(e: PointerEvent, r: VisibleRow) {
-  if (!dragEnabled.value || e.button !== 0 || r.group) return
+  if (!dragEnabled.value || e.button !== 0 || r.group || r.loading) return
   const el = scrollerRef.value
   if (!el) return
   e.preventDefault()
@@ -1187,7 +1538,7 @@ function openMenu(e: MouseEvent, ctx: ContextMenuContext) {
   menu.visible = true
 }
 function onCellContextMenu(e: MouseEvent, r: VisibleRow, col: LayoutColumn) {
-  if (r.group) return
+  if (r.group || r.loading) return
   openMenu(e, { area: 'cell', row: r.row, rowKey: r.key, rowIndex: r.index, column: col.def })
 }
 function onHeaderContextMenu(e: MouseEvent, col: LayoutColumn) {
@@ -1238,7 +1589,13 @@ async function* exportSource(scope: ExportRequest['scope'], signal: AbortSignal,
     return
   }
   if (isServer.value) {
-    if (!props.exportLoader) {
+    const loader =
+      props.exportLoader ??
+      (props.infinite && props.loadBlock
+        ? (q: TableQuery, sig: AbortSignal) =>
+            props.loadBlock!({ offset: (q.page - 1) * q.pageSize, limit: q.pageSize, sorts: q.sorts, filter: q.filter, groupBy: q.groupBy }, sig)
+        : undefined)
+    if (!loader) {
       const rows = displayRows.value.filter((r) => !isGroupRow(r))
       setTotal(rows.length)
       yield* chunked(rows, size)
@@ -1248,7 +1605,7 @@ async function* exportSource(scope: ExportRequest['scope'], signal: AbortSignal,
     let got = 0
     for (;;) {
       if (signal.aborted) throw new DOMException('导出已取消', 'AbortError')
-      const res = await props.exportLoader({ ...currentQuery(), page: p, pageSize: size }, signal)
+      const res = await loader({ ...currentQuery(), page: p, pageSize: size }, signal)
       setTotal(res.total)
       if (!res.rows.length) return
       yield res.rows
@@ -1588,11 +1945,16 @@ onMounted(async () => {
   if (urlOpt.value) window.addEventListener('popstate', onPopState)
   if (props.viewStore && !views.value.length) refreshViews()
   if (bootPromise) await bootPromise // 等待异步存储恢复，首个请求才带着恢复后的状态
-  if (isServer.value && props.autoRequest) emit('request', currentQuery())
+  if (props.infinite) resetInfinite()
+  else if (isServer.value && props.autoRequest) emit('request', currentQuery())
 })
 onBeforeUnmount(() => {
   viewObserver?.disconnect()
   expandObserver?.disconnect()
+  rowObserver?.disconnect()
+  workerClient?.dispose()
+  clearTimeout(infTimer)
+  infCache.clear()
   dragCleanup?.()
   exporting.ctrl?.abort()
   channel?.close()
@@ -1607,7 +1969,7 @@ provide<TableCtx>(TABLE_CTX, {
 })
 
 defineExpose({
-  reload: () => emit('request', currentQuery()),
+  reload: () => (props.infinite ? resetInfinite() : emit('request', currentQuery())),
   getQuery: currentQuery,
   refresh,
   getSelectedKeys,
@@ -1637,7 +1999,13 @@ defineExpose({
     filterMs: perf.filterMs,
     sortMs: perf.sortMs,
     contentHeight: model.value.total,
+    scale: scale.value.k,
+    viaWorker: viaWorker.value,
+    computing: computing.value,
+    cachedBlocks: infCache.blocks.size,
+    renderedCols: renderCols.value.length,
   }),
+  retryInfinite: () => resetInfinite(),
 })
 
 const rootStyle = computed(() => ({ height: typeof props.height === 'number' ? `${props.height}px` : props.height }))
@@ -1647,9 +2015,10 @@ const rootClass = computed(() => ({
   'dt--sl': showLeftShadow.value,
   'dt--sr': showRightShadow.value,
   'dt--dragging': drag.active,
+  'dt--autoh': autoOn.value,
 }))
 const emptyHeight = 160
-const bodyHeight = computed(() => (model.value.count === 0 && !props.loading ? emptyHeight : model.value.total))
+const bodyHeight = computed(() => (model.value.count === 0 && !busyInitial.value ? emptyHeight : scale.value.height))
 const toolbarVisible = computed(() => props.showToolbar)
 </script>
 
@@ -1723,6 +2092,7 @@ const toolbarVisible = computed(() => props.showToolbar)
 
           <!-- 表体：撑开总高度，行用 transform 绝对定位，只渲染 visibleRows -->
           <div class="dt-body" :style="{ height: `${bodyHeight}px` }">
+           <div class="dt-rows" :style="rowsStyle">
             <div
               v-for="r in visibleRows"
               :key="r.key"
@@ -1736,6 +2106,7 @@ const toolbarVisible = computed(() => props.showToolbar)
                   'is-merged': r.merged,
                   'is-dragsrc': drag.active && drag.fromIndex === r.index,
                   'dt-rowgroup--group': !!r.group,
+                  'dt-rowgroup--loading': r.loading,
                 },
               ]"
               :style="{ transform: `translateY(${r.top}px)`, height: `${r.height}px`, minWidth: `${totalWidth}px` }"
@@ -1744,8 +2115,8 @@ const toolbarVisible = computed(() => props.showToolbar)
               :aria-rowindex="r.index + 1"
               @click="emit('row-click', { row: r.row, index: r.index, event: $event })"
             >
-              <div class="dt-row" :style="{ height: `${rowHeight}px` }">
-                <template v-for="(col, ci) in layoutCols" :key="col.key">
+              <div class="dt-row" :ref="autoOn ? (el) => setRowRef(el, r) : undefined" :style="autoOn ? { minHeight: `${rowHeight}px` } : { height: `${rowHeight}px` }">
+                <template v-for="{ col, ci } in renderCols" :key="col.key">
                   <div
                     v-if="r.spans?.[ci]?.colspan !== 0"
                     class="dt-cell"
@@ -1764,8 +2135,11 @@ const toolbarVisible = computed(() => props.showToolbar)
                     @dblclick="onCellDblClick(r.row, r.key, col)"
                     @contextmenu="onCellContextMenu($event, r, col)"
                   >
+                    <!-- ⓪ 无限滚动：尚未加载的行（骨架） -->
+                    <template v-if="r.loading"><span v-if="col.kind === 'data'" class="dt-skel" /></template>
+
                     <!-- ① 分组头 -->
-                    <template v-if="r.group">
+                    <template v-else-if="r.group">
                       <template v-if="col.kind === 'data'">
                         <template v-if="col.key === groupLabelKey">
                           <button class="dt-tree__btn" :class="{ 'is-open': !r.group.collapsed }" :aria-expanded="!r.group.collapsed" aria-label="展开/收起分组" @click.stop="toggleGroup(r.group)">›</button>
@@ -1864,17 +2238,19 @@ const toolbarVisible = computed(() => props.showToolbar)
               </div>
 
               <!-- 展开内容：sticky left，水平滚动时始终停在可视区内 -->
-              <div v-if="expandable && !r.group && isExpanded(r.key)" :ref="(el) => setExpandRef(el, r.key)" class="dt-expand" :style="{ width: `${viewportW}px` }">
+              <div v-if="expandable && !r.group && isExpanded(r.key)" :ref="(el) => setExpandRef(el, r.key, r.index)" class="dt-expand" :style="{ width: `${viewportW}px` }">
                 <slot name="expand" :row="r.row" :index="r.index">
                   <pre class="dt-expand__json">{{ JSON.stringify(r.row, null, 2) }}</pre>
                 </slot>
               </div>
             </div>
 
+           </div>
+
             <!-- 拖拽落点指示线 -->
             <div v-if="drag.active" class="dt-drop-line" :style="{ transform: `translateY(${drag.lineTop}px)`, minWidth: `${totalWidth}px` }" />
 
-            <div v-if="model.count === 0 && !loading" class="dt-empty" :style="{ width: `${viewportW}px` }">
+            <div v-if="model.count === 0 && !busyInitial" class="dt-empty" :style="{ width: `${viewportW}px` }">
               <slot name="empty">{{ emptyText }}</slot>
             </div>
           </div>
@@ -1891,16 +2267,17 @@ const toolbarVisible = computed(() => props.showToolbar)
         </div>
       </div>
 
-      <div v-if="loading || restoring" class="dt-loading" role="status" aria-label="加载中"><span class="dt-spinner" /></div>
+      <div v-if="computing || (infinite && infPending > 0 && !busyInitial)" class="dt-busybar" role="progressbar" aria-label="处理中"><i /></div>
+      <div v-if="busyInitial || restoring" class="dt-loading" role="status" aria-label="加载中"><span class="dt-spinner" /></div>
     </div>
 
     <!-- 页脚 -->
-    <div v-if="pagination || $slots.footer" class="dt-footer">
+    <div v-if="pageOn || infinite || $slots.footer" class="dt-footer">
       <div class="dt-footer__info">
         <slot name="footer">共 {{ totalCount.toLocaleString() }} 条</slot>
       </div>
       <Pagination
-        v-if="pagination"
+        v-if="pageOn"
         :page="page"
         :page-size="pageSize"
         :total="totalCount"

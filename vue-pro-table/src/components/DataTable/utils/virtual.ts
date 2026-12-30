@@ -5,7 +5,16 @@
  * - 存在不等高行（如展开行）时：使用前缀和数组 offsets[i] = 第 i 行顶部距离，
  *   通过二分查找把 scrollTop 映射为行号，O(log n)。
  */
-export class HeightModel {
+/** 高度模型的最小接口：等高 / 前缀和 / Fenwick（变高行）都满足它 */
+export interface HeightLike {
+  readonly count: number
+  readonly total: number
+  offsetOf(i: number): number
+  heightOf(i: number): number
+  indexAt(y: number): number
+}
+
+export class HeightModel implements HeightLike {
   constructor(
     public readonly count: number,
     public readonly base: number,
@@ -56,7 +65,7 @@ export function buildOffsets(count: number, heightOf: (i: number) => number): Fl
 
 /** 可视区 + overscan 对应的 [start, end) */
 export function computeRange(
-  model: HeightModel,
+  model: HeightLike,
   scrollTop: number,
   viewportHeight: number,
   overscan: number,

@@ -3,7 +3,7 @@ import { nextTick, ref, shallowRef } from 'vue'
 import { DataTable } from '@/components/DataTable'
 import { createColumns } from './columns'
 import { generateEmployees, type Employee } from './mock'
-import { countDomNodes, measureScroll, memoryMB, twoFrames } from './benchmark'
+import { countDomNodes, measureScroll, memoryMB, nextFrame, twoFrames } from './benchmark'
 
 const columns = createColumns()
 const rows = shallowRef<Employee[]>([])
@@ -15,6 +15,8 @@ const results = ref<Array<Record<string, string | number>>>([])
 const status = ref('选择数据量后点击“运行基准测试”。')
 
 const sizes = [10000, 100000, 500000]
+const useWorker = ref(true)
+const workerRows = ref<Array<Record<string, string | number>>>([])
 const size = ref(100000)
 
 const scroller = () => wrapRef.value!.querySelector<HTMLElement>('.dt-scroller')!
@@ -93,6 +95,51 @@ async function run(withContrast: boolean) {
     busy.value = false
   }
 }
+/** 对比：同一份数据、同一次排序，分别在主线程 / Worker 里完成，记录"页面最长一次卡住的时间" */
+async function compareWorker() {
+  busy.value = true
+  try {
+    const n = Math.max(size.value, 300000)
+    virtual.value = true
+    rows.value = []
+    await twoFrames()
+    rows.value = generateEmployees(n)
+    await nextTick()
+    await twoFrames()
+    for (const mode of [false, true]) {
+      useWorker.value = mode
+      tableRef.value!.setSorts([])
+      await nextTick()
+      await twoFrames()
+      let maxGap = 0
+      let last = performance.now()
+      let alive = true
+      const loop = (now: number) => {
+        maxGap = Math.max(maxGap, now - last)
+        last = now
+        if (alive) requestAnimationFrame(loop)
+      }
+      requestAnimationFrame(loop)
+      const t0 = performance.now()
+      tableRef.value!.setSorts([{ key: 'name', order: 'asc' }, { key: 'salary', order: 'desc' }])
+      await nextTick()
+      while (tableRef.value!.getStats().computing) await nextFrame()
+      await twoFrames()
+      const wall = performance.now() - t0
+      alive = false
+      workerRows.value.unshift({
+        排序方式: mode ? 'Web Worker' : '主线程',
+        行数: n,
+        '总耗时(ms)': Math.round(wall),
+        '页面最长卡顿(ms)': Math.round(maxGap),
+        '估计掉帧数(按 16.7ms)': Math.max(0, Math.round(maxGap / 16.7) - 1),
+      })
+      status.value = `${mode ? 'Worker' : '主线程'}完成：总耗时 ${Math.round(wall)} ms，最长卡顿 ${Math.round(maxGap)} ms`
+    }
+  } finally {
+    busy.value = false
+  }
+}
 function copy() {
   navigator.clipboard?.writeText(JSON.stringify(results.value, null, 2))
   status.value = '已复制到剪贴板'
@@ -109,6 +156,7 @@ function copy() {
       </select>
       <button class="primary" :disabled="busy" @click="run(false)">运行基准测试</button>
       <button :disabled="busy" @click="run(true)">运行 + 全量渲染对照（1 万行）</button>
+      <button :disabled="busy" @click="compareWorker">Worker 对比（≥30 万行排序）</button>
       <button :disabled="!results.length" @click="copy">复制 JSON</button>
       <button :disabled="!results.length || busy" @click="results = []">清空</button>
     </div>
@@ -131,6 +179,14 @@ function copy() {
     </table>
   </div>
 
+  <div v-if="workerRows.length" class="panel" style="overflow: auto">
+    <h3>主线程 vs Web Worker（同一次 姓名↑ + 月薪↓ 排序）</h3>
+    <table>
+      <thead><tr><th v-for="k in Object.keys(workerRows[0])" :key="k">{{ k }}</th></tr></thead>
+      <tbody><tr v-for="(r, i) in workerRows" :key="i"><td v-for="(v, k) in r" :key="k" :class="{ num: typeof v === 'number' }">{{ typeof v === 'number' ? v.toLocaleString() : v }}</td></tr></tbody>
+    </table>
+  </div>
+
   <div ref="wrapRef">
     <DataTable
       ref="tableRef"
@@ -140,6 +196,7 @@ function copy() {
       :height="520"
       :virtual="virtual"
       :pagination="false"
+      :sort-worker="useWorker"
       selectable
     />
   </div>
